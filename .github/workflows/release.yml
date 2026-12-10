@@ -1,0 +1,180 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  check:
+    name: Check the code
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: 3.41.4
+          channel: stable
+          cache: true
+
+      - name: Install packages
+        run: flutter pub get
+
+      - name: Check the code
+        run: flutter analyze
+
+      - name: Run the tests
+        run: flutter test
+
+  build:
+    name: Build ${{ matrix.name }}
+    needs: check
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Android
+            os: ubuntu-latest
+            artifact: android
+          - name: Web
+            os: ubuntu-latest
+            artifact: web
+          - name: Linux
+            os: ubuntu-latest
+            artifact: linux
+          - name: Windows
+            os: windows-latest
+            artifact: windows
+          - name: macOS
+            os: macos-latest
+            artifact: macos
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: 3.41.4
+          channel: stable
+          cache: true
+
+      - name: Set up Java 17
+        if: matrix.artifact == 'android'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install packages
+        run: flutter pub get
+
+      - name: Install the Linux build tools
+        if: matrix.artifact == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev ninja-build
+
+      - name: Build the Android APK and AAB
+        if: matrix.artifact == 'android'
+        run: |
+          flutter build apk --release
+          flutter build appbundle --release
+          cp build/app/outputs/flutter-apk/app-release.apk aura-weather-android.apk
+          cp build/app/outputs/bundle/release/app-release.aab aura-weather-android.aab
+
+      - name: Keep the Android files
+        if: matrix.artifact == 'android'
+        uses: actions/upload-artifact@v4
+        with:
+          name: android
+          path: |
+            aura-weather-android.apk
+            aura-weather-android.aab
+
+      - name: Build the web app
+        if: matrix.artifact == 'web'
+        run: |
+          flutter build web --release
+          cd build/web
+          zip -r ../../aura-weather-web.zip .
+
+      - name: Keep the web app
+        if: matrix.artifact == 'web'
+        uses: actions/upload-artifact@v4
+        with:
+          name: web
+          path: aura-weather-web.zip
+
+      - name: Build the Linux app
+        if: matrix.artifact == 'linux'
+        run: |
+          flutter build linux --release
+          cd build/linux/x64/release
+          tar -czf "$GITHUB_WORKSPACE/aura-weather-linux.tar.gz" bundle
+
+      - name: Keep the Linux app
+        if: matrix.artifact == 'linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: aura-weather-linux.tar.gz
+
+      - name: Build the Windows app
+        if: matrix.artifact == 'windows'
+        shell: pwsh
+        run: |
+          flutter build windows --release
+          Compress-Archive -Path build/windows/x64/runner/Release/* -DestinationPath aura-weather-windows.zip
+
+      - name: Keep the Windows app
+        if: matrix.artifact == 'windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: aura-weather-windows.zip
+
+      - name: Build the macOS app
+        if: matrix.artifact == 'macos'
+        run: |
+          flutter build macos --release
+          cd build/macos/Build/Products/Release
+          APP=$(ls -d ./*.app | head -1)
+          ditto -c -k --sequesterRsrc --keepParent "$APP" "$GITHUB_WORKSPACE/aura-weather-macos.zip"
+
+      - name: Keep the macOS app
+        if: matrix.artifact == 'macos'
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: aura-weather-macos.zip
+
+  publish:
+    name: Publish the GitHub release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download every build
+        uses: actions/download-artifact@v4
+        with:
+          path: files
+          merge-multiple: true
+
+      - name: Show the release files
+        run: ls -l files
+
+      - name: Publish the GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: Aura Weather ${{ github.ref_name }}
+          generate_release_notes: true
+          files: files/*
